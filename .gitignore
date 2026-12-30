@@ -1,0 +1,19 @@
+# dependencies / logs
+node_modules/
+*.log
+
+# other projects in this workspace
+/flappy-bird/
+
+# local backups and test leftovers
+survival-game/*.bak
+survival-game/*.bak2
+survival-game/*.premonster
+survival-game/_test_*.html
+survival-game/_hook_day.js
+survival-game/_server.js
+
+# OS junk
+Thumbs.db
+.DS_Store
+desktop.ini

@@ -1,0 +1,7 @@
+{
+  "title": "الناجي — لعبة نجاة",
+  "collections": {
+    "rooms": { "rule": "public-guestbook", "fields": ["code", "seed", "host", "name", "updated", "players", "worldTime"] },
+    "states": { "rule": "public-guestbook", "fields": ["room", "pid", "name", "x", "y", "z", "yaw", "pitch", "view", "hp", "ts"] }
+  }
+}
