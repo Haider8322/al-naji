@@ -1359,7 +1359,7 @@ h1 {
 <div id="online-menu" class="screen hidden">
   <div class="panel">
     <h2>اللعب أون لاين</h2>
-    <p class="online-note">أنشئ غرفة وأعط كودها لأصدقائك، أو اكتب كود غرفة صديقك لتدخل عالمه</p>
+    <p class="online-note">أنشئ غرفة وأعط كودها لأصدقائك، أو اكتب كود غرفة صديقك لتدخل عالمه — العالم مشترك: ما تكسره أو تصطاده يراه أصدقاؤك، والوحوش والمشاعل والغرض الساقط يظهر للجميع</p>
     <button id="btn-online-create" class="btn primary">إنشاء غرفة جديدة</button>
     <div id="online-code-box" class="hidden">
       <div class="online-code-label">كود الغرفة</div>
@@ -55688,11 +55688,12 @@ function chooseEscapeTarget(a, fromPos) {
   }
   return best || { x: a.homeX, z: a.homeZ };
 }
-function damageAnimal(a, dmg, fromPos) {
+function damageAnimal(a, dmg, fromPos, remote = false) {
   sfxHitAnimal(); sfxAnimalHurt(a.kind);
   a.hp -= dmg; a.hitFlash = 0.22;
   setAnimalRedFlash(a, true); updateAnimalHPBar(a);
-  if (a.hp <= 0) { killAnimal(a); return; }
+  if (a.hp <= 0) { killAnimal(a, remote); return; }
+  if (!remote && online.active && a.cx != null) onlineWorldPost({ op: 'ahit', k: chunkKey(a.cx, a.cz), id: a.id, hp: Math.max(0, Math.round(a.hp)) });
   const fp = fromPos || player.pos;
   let dx = a.x - fp.x, dz = a.z - fp.z, d = Math.hypot(dx, dz);
   if (d < 0.001) { dx = -Math.sin(a.yaw); dz = -Math.cos(a.yaw); d = 1; }
@@ -55711,12 +55712,15 @@ function damageAnimal(a, dmg, fromPos) {
   a.jumpVy = a.kind === 'chicken' ? 5.6 : a.kind === 'sheep' ? 4.9 : 4.2;
   if ((a.jumpY || 0) <= 0) a.jumpY = 0.001;
 }
-function killAnimal(a) {
+function killAnimal(a, remote = false) {
   const ch = chunks.get(chunkKey(a.cx, a.cz));
   if (ch) { ch.animals = ch.animals.filter((x) => x !== a); }
   getChunkState(a.cx, a.cz).deadAnimals.add(a.id);
   const count = a.kind === 'cow' ? 2 + Math.floor(Math.random() * 2) : a.kind === 'sheep' ? 1 + Math.floor(Math.random() * 2) : 1;
-  for (let i = 0; i < count; i++) spawnDrop(a.meat, a.x + (Math.random() - 0.5) * 0.5, 0.7, a.z + (Math.random() - 0.5) * 0.5);
+  if (!remote) {
+    onlineChunkChange(a.cx, a.cz, 'da', a.id);
+    for (let i = 0; i < count; i++) spawnDrop(a.meat, a.x + (Math.random() - 0.5) * 0.5, 0.7, a.z + (Math.random() - 0.5) * 0.5);
+  }
   // أنيميشن السقوط والتلاشي بدل الاختفاء المفاجئ
   const g = a.group, sx = g.scale.x, sy = g.scale.y, sz = g.scale.z;
   const y0 = groundHeightAt(a.x, a.z) + (a.jumpY || 0);
@@ -55734,15 +55738,28 @@ function killAnimal(a) {
     const sc = Math.max(0.02, 1 - q * q);
     g.scale.set(sx * sc, sy * sc, sz * sc);
   });
-  toast('سقط ' + ITEM_DEFS[a.meat].name + ' ×' + count);
+  if (!remote) toast('سقط ' + ITEM_DEFS[a.meat].name + ' ×' + count);
   rebuildActiveRefs();
 }
 
-function spawnDrop(type, x, y, z) {
+function spawnDrop(type, x, y, z, init = null) {
   const m = createHeldItemMesh(type);
   m.position.set(x, y, z);
   m.traverse((o) => { if (o.isMesh) o.castShadow = true; });
   const dropObj = { type, mesh: m, vx: (Math.random() - 0.5) * 2.4, vz: (Math.random() - 0.5) * 2.4, vy: type === 'egg' ? 1.2 : 1.5 + Math.random() * 1.6, born: gameTime, noPickupUntil: gameTime + 0.7 };
+  if (init) {
+    if (init.id) dropObj.did = init.id;
+    if (typeof init.vx === 'number') dropObj.vx = init.vx;
+    if (typeof init.vz === 'number') dropObj.vz = init.vz;
+    if (typeof init.vy === 'number') dropObj.vy = init.vy;
+    dropObj.remote = !!init.remote;
+    dropObj.onlineSince = init.remote ? 0 : Date.now();
+    dropObj.noPickupUntil = gameTime + (init.remote ? 0.9 : 0.7);
+  } else if (online.active && !online.loading && screen === 'game' && online.code) {
+    dropObj.did = onlineNewDropId();
+    dropObj.onlineSince = Date.now();
+    onlineWorldPost({ op: 'drop.set', d: { id: dropObj.did, type, x: +m.position.x.toFixed(2), y: +m.position.y.toFixed(2), z: +m.position.z.toFixed(2), vx: +dropObj.vx.toFixed(2), vy: +dropObj.vy.toFixed(2), vz: +dropObj.vz.toFixed(2) } });
+  }
   for (const c of m.children) if (c.isMesh) { c.userData.drop = dropObj; interactTargets.add(c); }
   dynamicGroup.add(m); drops.push(dropObj);
   return dropObj;
@@ -56039,7 +56056,7 @@ function trySpawnMonsters() {
   }
 }
 
-function spawnMonsterAt(kind, x, z) {
+function spawnMonsterAt(kind, x, z, opts = null) {
   const model = kind === 'giant' ? buildStoneGiant() : buildNightStalker();
   model.group.position.set(x, groundHeightAt(x, z), z);
   const m = {
@@ -56048,15 +56065,35 @@ function spawnMonsterAt(kind, x, z) {
     hp: model.maxHp, hitFlash: 0, state: 'idle', timer: 1 + Math.random() * 2,
     walkT: 0, phase: Math.random() * Math.PI * 2,
     attackCd: 1.5, lungeT: 0, staggerT: 0, sfxT: 2 + Math.random() * 4, screeched: false,
+    mid: null, remote: false, owner: '', tx: x, tz: z, tyaw: 0,
   };
-  m.targetYaw = m.yaw;
+  if (opts && opts.mid) {
+    // وحش لاعب آخر (يُعرض ويُحدَّث من حالة العالم المشترك)
+    m.mid = opts.mid; m.remote = true; m.owner = opts.owner || '';
+    m.yaw = typeof opts.yaw === 'number' ? opts.yaw : 0; m.targetYaw = m.yaw; m.tyaw = m.yaw;
+    m.tx = x; m.tz = z;
+    if (typeof opts.hp === 'number' && opts.hp > 0) m.hp = Math.max(1, Math.min(m.maxHp, Math.round(opts.hp)));
+    model.group.rotation.y = m.yaw;
+    model.group.position.set(x, groundHeightAt(x, z), z);
+  } else {
+    m.targetYaw = m.yaw;
+    m.tyaw = m.yaw;
+    if (online.active && !online.loading && online.code && !(opts && opts.remote)) {
+      m.mid = onlineNewMonId(); m.owner = online.pid; m.remote = false; m.pendingUntil = Date.now() + 2800;
+      onlineWorldPost({ op: 'mon.set', m: onlineMonRecord(m) }).then((res) => {
+        if (res && res.rejected && online.active) { markGone(online.goneMons, m.mid); removeMonsterRefs(m); }
+      });
+    }
+  }
   model.hitbox.userData.monster = m;
   dynamicGroup.add(model.group);
   if (model.ring) { dynamicGroup.add(model.ring); model.ring.visible = false; }
   punchTargets.add(model.hitbox);
   monsters.push(m);
-  if (kind === 'giant') sfxGiantRumble(Math.max(0.15, distanceGain(x, z, 70)));
-  else sfxStalkerScreech(Math.max(0.12, distanceGain(x, z, 70)));
+  if (!opts) {
+    if (kind === 'giant') sfxGiantRumble(Math.max(0.15, distanceGain(x, z, 70)));
+    else sfxStalkerScreech(Math.max(0.12, distanceGain(x, z, 70)));
+  }
   return m;
 }
 
@@ -56075,7 +56112,8 @@ function removeMonsterRefs(m) {
   if (i !== -1) monsters.splice(i, 1);
 }
 
-function despawnMonster(m, poof) {
+function despawnMonster(m, poof, remote = false) {
+  if (m.mid && !m.remote && !remote && online.active) { onlineWorldPost({ op: 'mon.del', id: m.mid }); markGone(online.goneMons, m.mid); }
   const g = m.group, gy = g ? g.position.y : 0;
   removeMonsterRefs(m);
   if (poof && g) {
@@ -56090,11 +56128,20 @@ function despawnMonster(m, poof) {
   }
 }
 
-function damageMonster(m, dmg, fromPos) {
+function damageMonster(m, dmg, fromPos, remote = false) {
   sfxHitAnimal();
   m.hp -= dmg; m.hitFlash = 0.22;
   setAnimalRedFlash(m, true); updateMonsterHPBar(m);
-  if (m.hp <= 0) { killMonster(m); return; }
+  if (m.hp <= 0) {
+    m.hp = 0;
+    if (!remote && online.active && m.mid && m.remote) onlineWorldPost({ op: 'mon.hit', id: m.mid, hp: 0, by: online.pid });
+    killMonster(m, remote);
+    return;
+  }
+  if (!remote && online.active && m.mid) {
+    if (m.remote) onlineWorldPost({ op: 'mon.hit', id: m.mid, hp: Math.max(0, Math.round(m.hp)), by: online.pid });
+    else { m.pendingUntil = Date.now() + 2800; onlineWorldPost({ op: 'mon.set', m: onlineMonRecord(m) }); }
+  }
   // تردّد لحظي ثم استئناف المطاردة (وحش عدواني لا يهرب)
   m.staggerT = m.kind === 'giant' ? 0.2 : 0.32;
   const fp = fromPos || player.pos;
@@ -56103,9 +56150,14 @@ function damageMonster(m, dmg, fromPos) {
   if (m.state !== 'chase') m.state = 'chase';
 }
 
-function killMonster(m) {
+function killMonster(m, remote = false) {
   const isGiant = m.kind === 'giant';
   const gy = groundHeightAt(m.x, m.z);
+  if (!remote && online.active && m.mid && !m.remote) {
+    // صاحب الوحش يعلن موته (hp = 0) ليراه باقي اللاعبين
+    onlineWorldPost({ op: 'mon.set', m: { ...onlineMonRecord(m), hp: 0 } });
+  }
+  if (remote && m.mid) markGone(online.goneMons, m.mid);
   removeMonsterRefs(m);
   spawnDebris(m.x, gy + (isGiant ? 1.7 : 0.9), m.z, isGiant ? 16 : 9, {
     mats: isGiant ? [monsterMats.stoneBase, monsterMats.stoneDark, monsterMats.moss] : [monsterMats.fur, monsterMats.furDark, monsterMats.belly],
@@ -56118,7 +56170,7 @@ function killMonster(m) {
     const sc = Math.max(0.02, 1 - k * 0.55);
     m.group.scale.set(sc, sc, sc);
   });
-  toast(isGiant ? 'انهار عملاق الحجارة!' : 'سقط مطارد الليل!');
+  if (!remote) toast(isGiant ? 'انهار عملاق الحجارة!' : 'سقط مطارد الليل!');
 }
 
 function monsterCanStand(m, x, z) {
@@ -56265,12 +56317,49 @@ function updateGiant(m, dt, distP, nowS, dxp, dzp, aggro) {
   monsterMats.eyeEmber.emissiveIntensity = 1.9 + Math.sin(nowS * 2.4) * 0.6;
 }
 
+// وحش لاعب آخر: يظهر بموقعه المتزامن ويتحرك بانسيابية دون ذكاء محلي
+function updateRemoteMonster(m, dt) {
+  if (m.hitFlash > 0) { m.hitFlash -= dt; if (m.hitFlash <= 0) setAnimalRedFlash(m, false); }
+  if (m.hpBar.group.visible) m.hpBar.group.lookAt(camera.position);
+  const k = 1 - Math.exp(-dt * 9);
+  const ox = m.x, oz = m.z;
+  m.x += ((m.tx ?? m.x) - m.x) * k; m.z += ((m.tz ?? m.z) - m.z) * k;
+  m.yaw = lerpAngle(m.yaw, m.tyaw ?? m.yaw, 1 - Math.exp(-dt * 7));
+  m.targetYaw = m.yaw;
+  const nowS = performance.now() * 0.002;
+  const moved = Math.hypot(m.x - ox, m.z - oz);
+  const moving = moved > dt * 0.3;
+  const gy = groundHeightAt(m.x, m.z);
+  if (m.kind === 'giant') {
+    if (moving) m.walkT += dt * 2.2;
+    const legSw = moving ? Math.sin(m.walkT) * 0.34 : 0;
+    m.legs[0].rotation.x = legSw; m.legs[1].rotation.x = -legSw;
+    m.armL.rotation.x = -0.1 - legSw * 0.6;
+    m.armR.rotation.x += ((moving ? legSw * 0.6 : 0) - m.armR.rotation.x) * Math.min(1, dt * 6);
+    m.group.position.set(m.x, gy + (moving ? Math.abs(Math.sin(m.walkT)) * 0.12 : 0), m.z);
+    m.group.rotation.y = m.yaw;
+    m.group.rotation.z = moving ? Math.sin(m.walkT) * 0.03 : 0;
+    m.head.rotation.y = Math.sin(nowS * 0.8 + m.phase) * 0.12;
+  } else {
+    if (moving) m.walkT += dt * 9.5;
+    const hop = moving ? Math.abs(Math.sin(m.walkT)) * 0.36 : 0;
+    const legSw = moving ? Math.sin(m.walkT) * 0.8 : 0;
+    for (const leg of m.legs) leg.rotation.x = -legSw;
+    m.arms[0].rotation.x = -0.45 + legSw * 0.5; m.arms[1].rotation.x = -0.45 - legSw * 0.5;
+    m.tail.rotation.z = Math.sin(nowS * 2 + m.phase) * (moving ? 0.3 : 0.12);
+    m.group.rotation.x = 0.1;
+    m.group.position.set(m.x, gy + hop, m.z);
+    m.group.rotation.y = m.yaw;
+    if (m.light) m.light.intensity = 1.9 + Math.sin(nowS * 3 + m.phase) * 0.5;
+  }
+}
+
 function updateMonsters(dt) {
   if (screen !== 'game') return;
   const isNight = timeOfDay >= 0.5;
   if (!isNight) {
     // الفجر: تختفي كل الوحوش بدخان صغير
-    while (monsters.length) despawnMonster(monsters[monsters.length - 1], true);
+    while (monsters.length) { const m = monsters[monsters.length - 1]; despawnMonster(m, true, !!m.remote); }
     return;
   }
   if (timeOfDay >= 0.55) {
@@ -56279,6 +56368,7 @@ function updateMonsters(dt) {
   }
   for (let i = monsters.length - 1; i >= 0; i--) {
     const m = monsters[i];
+    if (m.remote) { updateRemoteMonster(m, dt); continue; }
     if (m.hitFlash > 0) { m.hitFlash -= dt; if (m.hitFlash <= 0) setAnimalRedFlash(m, false); }
     if (m.hpBar.group.visible) m.hpBar.group.lookAt(camera.position);
     const dxp = player.pos.x - m.x, dzp = player.pos.z - m.z;
@@ -56977,25 +57067,44 @@ function placeCampfire(x, z, saved = null) {
     lit: !!saved?.lit,
     hp: saved?.hp ?? 4, maxHp: 4,
     phase: Math.random() * 10,
+    cid: saved?.cid || null,
+    remote: !!saved?.remote,
+    onlineSince: saved?.cid ? 0 : Date.now(),
   };
+  if (!cf.cid && online.active && !online.loading && screen === 'game' && online.code) {
+    cf.cid = onlineNewCfId(); cf.remote = false; cf.onlineSince = Date.now();
+  }
   model.hitbox.userData.campfire = cf;
   campfires.push(cf);
   rebuildActiveRefs();
+  if (cf.cid && !cf.remote && online.active && !online.loading && !(saved && saved.cid)) {
+    const rec = onlineCfRecord(cf); cf._srv = onlineCfSig(rec);
+    onlineWorldPost({ op: 'cf.set', cf: rec });
+  }
   return cf;
 }
 
 // ===== المشعل: قابل للكسر بالضرب والالتقاط كغرض =====
-function damageCampfire(cf, dmg, hitPoint) {
+function damageCampfire(cf, dmg, hitPoint, remote = false) {
   if (!cf || cf.broken || dmg <= 0) return;
   if (cf.hp == null) cf.hp = cf.maxHp || 4;
   cf.hp -= dmg;
   cf.shake = 1;
-  sfxHitStone();
+  if (!remote) sfxHitStone();
   const p = hitPoint || { x: cf.x, y: groundHeightAt(cf.x, cf.z) + 0.5, z: cf.z };
   spawnDebris(p.x, p.y, p.z, 5, { mats: [trunkFxMat, fxDustMat, fxDustMat], shape: 'chip', speed: 1.8, up: 1.9, size: 0.06, spread: 0.35, life: 0.7 });
-  if (cf.hp <= 0) breakCampfire(cf);
+  if (cf.hp <= 0) { breakCampfire(cf, remote); return; }
+  if (!remote && cf.cid && online.active && !online.loading) {
+    if (cf.remote) {
+      // مشعل لاعب آخر: نرسل الضرر فقط حتى لا نطمس حالة صاحبه
+      onlineWorldPost({ op: 'cf.hp', id: cf.cid, hp: cf.hp });
+    } else {
+      const rec = onlineCfRecord(cf); cf._srv = onlineCfSig(rec);
+      onlineWorldPost({ op: 'cf.set', cf: rec });
+    }
+  }
 }
-function breakCampfire(cf) {
+function breakCampfire(cf, remote = false) {
   if (!cf || cf.broken) return;
   cf.broken = true;
   if (activeCampfire === cf) closeCampfireUI();
@@ -57003,16 +57112,21 @@ function breakCampfire(cf) {
   if (idx !== -1) campfires.splice(idx, 1);
   if (cf.group.parent) cf.group.parent.remove(cf.group);
   const y0 = groundHeightAt(cf.x, cf.z);
-  sfxBreakStone();
-  // إعادة محتويات المشعل (وقود/طعام/مشوي) كأغراض على الأرض
-  for (const slot of [cf.fuelSlot, cf.inputSlot, cf.outputSlot]) {
-    if (slot && slot.count > 0) for (let i = 0; i < slot.count; i++) spawnDrop(slot.type, cf.x + (Math.random() - 0.5) * 0.5, y0 + 0.45, cf.z + (Math.random() - 0.5) * 0.5);
-  }
   spawnDebris(cf.x, y0 + 0.4, cf.z, 12, { mats: [trunkFxMat, trunkFxMat, rockMat, fxDustMat], shape: 'chip', speed: 2.3, up: 2.3, size: 0.07, spread: 0.6, life: 0.9 });
-  spawnDrop('campfire', cf.x, y0 + 0.45, cf.z);
-  toast('انكسر المشعل — التقط المشعل من الأرض');
+  if (!remote) {
+    sfxBreakStone();
+    // إعادة محتويات المشعل (وقود/طعام/مشوي) كأغراض على الأرض
+    for (const slot of [cf.fuelSlot, cf.inputSlot, cf.outputSlot]) {
+      if (slot && slot.count > 0) for (let i = 0; i < slot.count; i++) spawnDrop(slot.type, cf.x + (Math.random() - 0.5) * 0.5, y0 + 0.45, cf.z + (Math.random() - 0.5) * 0.5);
+    }
+    spawnDrop('campfire', cf.x, y0 + 0.45, cf.z);
+    toast('انكسر المشعل — التقط المشعل من الأرض');
+  }
+  if (cf.cid && online.active && !online.loading) {
+    if (!remote) { markGone(online.goneCf, cf.cid); onlineWorldPost({ op: 'cf.del', id: cf.cid }); }
+  }
   rebuildActiveRefs();
-  saveCurrentWorld();
+  if (!remote) saveCurrentWorld();
 }
 
 function consumeOneCampfireFuel(cf) {
@@ -57038,45 +57152,49 @@ function updateCampfires(dt) {
       cf.group.scale.setScalar(1 + Math.sin(cf.shake * 28) * 0.07 * cf.shake);
     } else if (cf.group.scale.x !== 1) cf.group.scale.setScalar(1);
     if (cf.lit) {
-      if (cf.burnTime > 0) {
-        cf.burnTime = Math.max(0, cf.burnTime - dt);
-      }
-      if (cf.burnTime <= 0) {
-        if (!consumeOneCampfireFuel(cf)) {
-          cf.lit = false;
-          cf.burnTime = 0;
-          cf.burnTotal = 0;
-          cf.cookTime = 0;
-          sfxFireOut(cf.x, cf.z);
-          if (Math.hypot(player.pos.x - cf.x, player.pos.z - cf.z) < 20) toast('انطفأ المشعل لنفاد الوقود');
+      if (!cf.remote) {
+        if (cf.burnTime > 0) {
+          cf.burnTime = Math.max(0, cf.burnTime - dt);
         }
-      }
-      // الطبخ واحدة تلو الأخرى
-      if (cf.lit && cf.inputSlot && COOK_MAP[cf.inputSlot.type]) {
-        const outType = COOK_MAP[cf.inputSlot.type];
-        const canOut = !cf.outputSlot || (cf.outputSlot.type === outType && cf.outputSlot.count < maxStackFor(outType));
-        if (canOut) {
-          cf.cookTime += dt;
-          if (cf.cookTime >= COOK_TIME) {
+        if (cf.burnTime <= 0) {
+          if (!consumeOneCampfireFuel(cf)) {
+            cf.lit = false;
+            cf.burnTime = 0;
+            cf.burnTotal = 0;
             cf.cookTime = 0;
-            cf.inputSlot.count -= 1;
-            if (cf.inputSlot.count <= 0) cf.inputSlot = null;
-            if (!cf.outputSlot) cf.outputSlot = { type: outType, count: 1 };
-            else cf.outputSlot.count += 1;
-            sfxCookDone(distanceGain(cf.x, cf.z, 18));
+            sfxFireOut(cf.x, cf.z);
+            if (Math.hypot(player.pos.x - cf.x, player.pos.z - cf.z) < 20) toast('انطفأ المشعل لنفاد الوقود');
           }
         }
-      } else {
-        cf.cookTime = 0;
+        // الطبخ واحدة تلو الأخرى
+        if (cf.lit && cf.inputSlot && COOK_MAP[cf.inputSlot.type]) {
+          const outType = COOK_MAP[cf.inputSlot.type];
+          const canOut = !cf.outputSlot || (cf.outputSlot.type === outType && cf.outputSlot.count < maxStackFor(outType));
+          if (canOut) {
+            cf.cookTime += dt;
+            if (cf.cookTime >= COOK_TIME) {
+              cf.cookTime = 0;
+              cf.inputSlot.count -= 1;
+              if (cf.inputSlot.count <= 0) cf.inputSlot = null;
+              if (!cf.outputSlot) cf.outputSlot = { type: outType, count: 1 };
+              else cf.outputSlot.count += 1;
+              sfxCookDone(distanceGain(cf.x, cf.z, 18));
+            }
+          }
+        } else {
+          cf.cookTime = 0;
+        }
       }
 
       cf.flames.visible = true;
-      // طقطقة النار وأزيز الشواء وجرس اكتمال الطبخ
-      cf.crackleT = (cf.crackleT ?? 0) - dt;
-      if (cf.crackleT <= 0) { cf.crackleT = 0.4 + Math.random() * 0.9; sfxFireCrackle(distanceGain(cf.x, cf.z, 18)); }
-      if (cf.inputSlot && cf.cookTime > 0) {
-        cf.sizzleT = (cf.sizzleT ?? 0) - dt;
-        if (cf.sizzleT <= 0) { cf.sizzleT = 1.1; sfxSizzle(distanceGain(cf.x, cf.z, 16)); }
+      if (!cf.remote) {
+        // طقطقة النار وأزيز الشواء وجرس اكتمال الطبخ
+        cf.crackleT = (cf.crackleT ?? 0) - dt;
+        if (cf.crackleT <= 0) { cf.crackleT = 0.4 + Math.random() * 0.9; sfxFireCrackle(distanceGain(cf.x, cf.z, 18)); }
+        if (cf.inputSlot && cf.cookTime > 0) {
+          cf.sizzleT = (cf.sizzleT ?? 0) - dt;
+          if (cf.sizzleT <= 0) { cf.sizzleT = 1.1; sfxSizzle(distanceGain(cf.x, cf.z, 16)); }
+        }
       }
       const fl = 0.88 + Math.sin(t * 2.3 + cf.phase) * 0.16 + Math.sin(t * 5.7 + cf.phase) * 0.08;
       cf.f1.scale.set(1 + (fl - 1) * 0.4, fl, 1 + (fl - 1) * 0.4);
@@ -57088,6 +57206,14 @@ function updateCampfires(dt) {
       cf.light.intensity = 0;
     }
     if (activeCampfire === cf) refreshCampfireUI();
+    if (!cf.remote && cf.cid && online.active && !online.loading) {
+      cf._syncT = (cf._syncT || 0) + dt;
+      if (cf._syncT >= 1) {
+        cf._syncT = 0;
+        const rec = onlineCfRecord(cf), sig = onlineCfSig(rec);
+        if (sig !== cf._srv) { cf._srv = sig; onlineWorldPost({ op: 'cf.set', cf: rec }); }
+      }
+    }
   }
 }
 
@@ -57485,6 +57611,8 @@ function restoreChunkState(raw) {
 }
 function saveCurrentWorld() {
   if (!currentWorldId) return;
+  // عوالم أون لاين لا تُحفظ محلياً (حالتها في غرفة السيرفر المشتركة)
+  if (online.active || online.loading || String(currentWorldId).startsWith('online_')) return;
   const list = loadAllWorlds();
   const idx = list.findIndex((w) => w.id === currentWorldId);
   const data = {
@@ -58446,6 +58574,7 @@ function punch() {
   const heldTool = hotbar[selectedSlot]?.type;
   // الفأس الخشبية تضرب بقوة (5) لكن بسرعة تبديد بطيئة (2 ثانية بين الضربات)
   punchCd = heldTool === 'wood_axe' ? 2 : 0.36; punchT = PUNCH_DUR; consumeHunger(0.15);
+  onlineAtkSeq++;
   if (heldTool === 'wood_axe') sfxSwingAxe();
   else if (heldTool === 'wood_sword') sfxSwingSword();
   else if (heldTool === 'wood_pickaxe') sfxSwingPick();
@@ -58494,16 +58623,19 @@ function damageTree(tree, dmg, hitPoint) {
   const p = hitPoint || { x: tree.group.position.x, y: tree.group.position.y + 1.2, z: tree.group.position.z };
   spawnDebris(p.x, p.y, p.z, 4, { mats: [trunkFxMat, trunkFxMat, ...fxLeaves], shape: 'chip', speed: 1.7, up: 1.6, size: 0.06, spread: 0.3, life: 0.72 });
 }
-function breakTree(tree) {
-  sfxBreakTree(); sfxLeafRustle(); consumeHunger(0.35);
+function breakTree(tree, remote = false) {
+  if (!remote) { sfxBreakTree(); sfxLeafRustle(); consumeHunger(0.35); }
   const ch = chunks.get(chunkKey(tree.cx, tree.cz));
   const g = tree.group;
   const tx = g.position.x, ty = g.position.y, tz = g.position.z, baseS = tree.s;
   if (ch) { ch.group.remove(g); ch.colliders = ch.colliders.filter((c) => c !== tree.collider); ch.leafZones = ch.leafZones.filter((z) => !tree.leafZones.includes(z)); ch.trees = ch.trees.filter((t) => t !== tree); }
   getChunkState(tree.cx, tree.cz).brokenTrees.add(tree.id);
-  const count = Math.max(2, Math.min(5, Math.round(1 + tree.s * 2 + (Math.random() * 2 - 1))));
-  for (let i = 0; i < count; i++) spawnDrop('wood', tx + (Math.random() - 0.5) * 0.8, 1.2 + tree.s * 0.8, tz + (Math.random() - 0.5) * 0.8);
-  spawnDrop('fiber', tx + (Math.random() - 0.5) * 0.6, 1.1, tz + (Math.random() - 0.5) * 0.6);
+  if (!remote) {
+    onlineChunkChange(tree.cx, tree.cz, 'bt', tree.id);
+    const count = Math.max(2, Math.min(5, Math.round(1 + tree.s * 2 + (Math.random() * 2 - 1))));
+    for (let i = 0; i < count; i++) spawnDrop('wood', tx + (Math.random() - 0.5) * 0.8, 1.2 + tree.s * 0.8, tz + (Math.random() - 0.5) * 0.8);
+    spawnDrop('fiber', tx + (Math.random() - 0.5) * 0.6, 1.1, tz + (Math.random() - 0.5) * 0.6);
+  }
   // ===== أنيميشن سقوط الشجرة وتطاير الأوراق =====
   if (g.parent) g.parent.remove(g);
   const rot0 = { x: g.rotation.x, y: g.rotation.y, z: g.rotation.z };
@@ -58536,15 +58668,18 @@ function damageBush(bush, dmg, hitPoint) {
   spawnDebris(p.x, p.y, p.z, 5, { mats: fxLeaves, shape: 'leaf', speed: 1.7, up: 1.7, size: 0.07, spread: 0.5 * bush.s, life: 0.75 });
   if (bush.hp <= 0) breakBush(bush);
 }
-function breakBush(bush) {
-  sfxBreakBush(); consumeHunger(0.18);
+function breakBush(bush, remote = false) {
+  if (!remote) { sfxBreakBush(); consumeHunger(0.18); }
   const ch = chunks.get(chunkKey(bush.cx, bush.cz));
   const g = bush.group, bx = g.position.x, by = g.position.y, bz = g.position.z, rotY = g.rotation.y, s = bush.s;
   const berryMat = bush.type ? berryMats[bush.type] : null;
   if (ch) { ch.group.remove(g); ch.leafZones = ch.leafZones.filter((z) => !bush.leafZones.includes(z)); ch.bushes = ch.bushes.filter((b) => b !== bush); }
   getChunkState(bush.cx, bush.cz).brokenBushes.add(bush.id);
-  for (let i = 0; i < 3; i++) spawnDrop('fiber', bx + (Math.random() - 0.5) * 0.7, 0.5, bz + (Math.random() - 0.5) * 0.7);
-  if (bush.berries.length && bush.type) addItem(bush.type, bush.berries.length);
+  if (!remote) {
+    onlineChunkChange(bush.cx, bush.cz, 'bb', bush.id);
+    for (let i = 0; i < 3; i++) spawnDrop('fiber', bx + (Math.random() - 0.5) * 0.7, 0.5, bz + (Math.random() - 0.5) * 0.7);
+    if (bush.berries.length && bush.type) addItem(bush.type, bush.berries.length);
+  }
   // ===== أنيميشن انهيار الشجيرة وتناثر الأوراق =====
   if (g.parent) g.parent.remove(g);
   const mats = [...fxLeaves];
@@ -58574,7 +58709,7 @@ function damageStone(mesh, dmg, hitPoint) {
   spawnDebris(p.x, p.y, p.z, 4, { mats: [rockMat, rockMat, fxDustMat], shape: 'chip', speed: 1.7, up: 1.8, size: 0.05, spread: 0.3, life: 0.65 });
   if (u.hp <= 0) breakStone(mesh);
 }
-function breakStone(mesh, picked = false) {
+function breakStone(mesh, picked = false, remote = false) {
   const u = mesh.userData;
   if (u.broken) return;
   u.broken = true;
@@ -58582,6 +58717,7 @@ function breakStone(mesh, picked = false) {
   const ch = chunks.get(chunkKey(cx, cz));
   if (ch) ch.stones = ch.stones.filter((m) => m !== mesh);
   getChunkState(cx, cz).pickedStones.add(id);
+  if (!remote) onlineChunkChange(cx, cz, 'ps', id);
   const baseS = u.baseScale || mesh.scale.clone();
   const y0 = u.baseY ?? mesh.position.y;
   const bx = mesh.position.x, bz = mesh.position.z;
@@ -58599,8 +58735,10 @@ function breakStone(mesh, picked = false) {
     mesh.scale.set(baseS.x * shrink, baseS.y * shrink, baseS.z * shrink);
   });
   spawnDebris(bx, y0, bz, 9, { mats: [rockMat, rockMat, rockMat, fxDustMat], shape: 'chip', speed: 2.0, up: 2.2, size: 0.05, spread: 0.3, life: 0.75 });
-  if (picked) { sfxPickStone(); addItem('stone', 1); }
-  else { sfxBreakStone(); spawnDrop('stone', bx, y0 + 0.25, bz); }
+  if (!remote) {
+    if (picked) { sfxPickStone(); addItem('stone', 1); }
+    else { sfxBreakStone(); spawnDrop('stone', bx, y0 + 0.25, bz); }
+  }
   rebuildActiveRefs();
 }
 // ===== الصخور الكبيرة: عدة ضربات (المعول أسرع) ثم تنكسر وتتناثر شظاياها =====
@@ -58612,14 +58750,15 @@ function damageRock(rock, dmg, hitPoint) {
   spawnDebris(p.x, p.y, p.z, 6, { mats: [rockMat, rockMat, fxDustMat], shape: 'chip', speed: 1.9, up: 2.1, size: 0.055, spread: 0.45 * rock.s, life: 0.75 });
   if (rock.hp <= 0) breakRock(rock);
 }
-function breakRock(rock) {
+function breakRock(rock, remote = false) {
   if (rock.broken) return;
   rock.broken = true;
-  sfxBreakStone();
+  if (!remote) sfxBreakStone();
   const { cx, cz, id } = rock, m = rock.mesh;
   const ch = chunks.get(chunkKey(cx, cz));
   if (ch) { ch.rocks = ch.rocks.filter((r) => r !== rock); ch.colliders = ch.colliders.filter((c) => c !== rock.collider); }
   getChunkState(cx, cz).brokenRocks.add(id);
+  if (!remote) onlineChunkChange(cx, cz, 'br', id);
   const baseS = rock.baseScale, y0 = rock.baseY;
   const bx = m.position.x, bz = m.position.z;
   if (m.parent) m.parent.remove(m);
@@ -58637,17 +58776,23 @@ function breakRock(rock) {
     m.position.y = y0 + Math.sin(Math.min(1, t / 0.22) * Math.PI) * 0.18;
   });
   spawnDebris(bx, y0 + 0.15, bz, 18, { mats: [rockMat, rockMat, rockMat, fxDustMat], shape: 'chip', speed: 3.0, up: 2.8, size: 0.06, spread: 0.8 * rock.s, life: 1.0 });
-  const nDrops = 2 + Math.floor(rock.s * 1.2);
-  for (let i = 0; i < nDrops; i++) spawnDrop('stone', bx + (Math.random() - 0.5) * 0.8, y0 + 0.45, bz + (Math.random() - 0.5) * 0.8);
-  toast('انكسرت الصخرة');
+  if (!remote) {
+    const nDrops = 2 + Math.floor(rock.s * 1.2);
+    for (let i = 0; i < nDrops; i++) spawnDrop('stone', bx + (Math.random() - 0.5) * 0.8, y0 + 0.45, bz + (Math.random() - 0.5) * 0.8);
+    toast('انكسرت الصخرة');
+  }
   rebuildActiveRefs();
 }
-function hitBushBerries(bush) {
+function hitBushBerries(bush, remote = false) {
   bush.shake = 1; if (!bush.berries.length) return;
   const n = bush.berries.length;
   for (const b of bush.berries) { bush.group.remove(b); punchTargets.delete(b); interactTargets.delete(b); }
   bush.berries = []; getChunkState(bush.cx, bush.cz).pickedBerries.add(bush.id);
-  addItem(bush.type, n); sfxPickBerry(); bush.type = null;
+  if (!remote) {
+    onlineChunkChange(bush.cx, bush.cz, 'pb', bush.id);
+    addItem(bush.type, n); sfxPickBerry();
+  }
+  bush.type = null;
 }
 function pickStone(mesh) {
   // الالتقاط بالزر الأيمن يمر عبر نفس أنيميشن الكسر (ارتداد ثم اختفاء)
@@ -58657,6 +58802,7 @@ function pickDrop(drop) {
   if (!hasSpaceFor(drop.type, 1)) return false;
   removeDropMesh(drop);
   const idx = drops.indexOf(drop); if (idx !== -1) drops.splice(idx, 1);
+  if (drop.did && online.active) { markGone(online.goneDrops, drop.did); onlineWorldPost({ op: 'drop.del', id: drop.did }); }
   addItem(drop.type, 1); if (drop.type === 'stone') sfxPickStone(); else sfxPickGeneric();
   return true;
 }
@@ -58687,14 +58833,14 @@ function interact() {
   if (held.type === 'campfire') {
     const px = Math.max(-WORLD_HALF + 2, Math.min(WORLD_HALF - 2, player.pos.x - Math.sin(player.yaw) * 2.4));
     const pz = Math.max(-WORLD_HALF + 2, Math.min(WORLD_HALF - 2, player.pos.z - Math.cos(player.yaw) * 2.4));
-    placeCampfire(px, pz); held.count -= 1; if (held.count <= 0) hotbar[selectedSlot] = null;
+    placeCampfire(px, pz); onlineAtkSeq++; held.count -= 1; if (held.count <= 0) hotbar[selectedSlot] = null;
     consumeHunger(0.4); sfxPickStone(); toast('تم وضع المشعل'); renderSlots(); saveCurrentWorld();
     return;
   }
   const def = ITEM_DEFS[held.type];
   if (def && def.food) {
     if (player.hunger >= 99.9) { toast('لست جائعاً'); return; }
-    held.count -= 1; if (held.count <= 0) hotbar[selectedSlot] = null;
+    onlineAtkSeq++; held.count -= 1; if (held.count <= 0) hotbar[selectedSlot] = null;
     player.hunger = Math.min(100, player.hunger + def.food);
     sfxEat(); toast(`أكلت ${def.name} (+${def.food} جوع)`);
     punchT = PUNCH_DUR * 0.6; renderSlots(); updateStatusUI();
@@ -58716,7 +58862,9 @@ function updateDrops(dt) {
     // اختفاء بعد 5 دقائق
     const age = gameTime - d.born;
     if (age > DROP_LIFETIME) {
-      removeDropMesh(d); drops.splice(i, 1); continue;
+      removeDropMesh(d); drops.splice(i, 1);
+      if (d.did) { markGone(online.goneDrops, d.did); if (online.active && !online.loading) onlineWorldPost({ op: 'drop.del', id: d.did }); }
+      continue;
     }
     if (Math.hypot(player.pos.x - m.position.x, player.pos.z - m.position.z) > 300) { removeDropMesh(d); drops.splice(i, 1); continue; }
     if (age > DROP_LIFETIME - 8) m.scale.setScalar(Math.max(0.08, (DROP_LIFETIME - age) / 8));
@@ -59428,12 +59576,60 @@ showScreen('main');
 
 // ============ اللعب أون لاين (غرف بكود 4 أحرف) ============
 const ONLINE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const ONLINE_POLL_MS = 900;    // قراءة مواقع الآخرين
-const ONLINE_WRITE_MS = 1000;  // إرسال موقعنا
+const ONLINE_POLL_MS = 600;         // قراءة مواقع اللاعبين
+const ONLINE_WRITE_MS = 500;        // إرسال موقعنا وحالتنا (اليد + الحركة)
+const ONLINE_WORLD_POLL_MS = 700;   // قراءة العالم المشترك (أشجار/وحوش/مشاعل/غرض)
+const ONLINE_MON_MS = 450;          // إرسال مواقع وحوشنا
+const ONLINE_TIME_MS = 5000;        // مزامنة وقت اليوم من مضيف الغرفة
+let onlineAtkSeq = 0;               // عدّاد ضربات/استخدامات اللاعب (لإظهار حركة اليد للآخرين)
 const online = {
-  active: false, host: false, code: '', pid: '', lastWriteAt: 0, lastPollAt: 0, busy: false,
-  players: new Map(), sentX: 0, sentY: 0, sentZ: 0, sentYaw: 0, sentAt: 0,
+  active: false, loading: false, host: false, code: '', pid: '',
+  lastWriteAt: 0, lastPollAt: 0, lastWorldPollAt: 0, lastMonAt: 0, lastTimeAt: 0,
+  busy: false, worldBusy: false,
+  players: new Map(), sentX: 0, sentY: 0, sentZ: 0, sentYaw: 0, sentAt: 0, sentHeld: undefined, sentAtk: -1,
+  dropSeq: 0, cfSeq: 0, monSeq: 0,
+  goneDrops: new Map(), goneCf: new Map(), goneMons: new Map(), ahitApplied: new Map(),
 };
+function markGone(map, id) { if (!id) return; if (map.size > 500) map.clear(); map.set(id, Date.now() + 2600); }
+function isGone(map, id) { const t = map.get(id); if (!t) return false; if (Date.now() > t) { map.delete(id); return false; } return true; }
+function onlineWorldPost(op) {
+  if (!online.active || !online.code) return Promise.resolve(null);
+  return fetch('/api/world', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...op, room: online.code, pid: online.pid }) })
+    .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+}
+async function onlineFetchWorld() {
+  try {
+    const r = await fetch('/api/world?room=' + encodeURIComponent(online.code), { cache: 'no-store' });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; }
+}
+function onlineNewDropId() { return online.pid + ':d:' + (++online.dropSeq) + ':' + Date.now().toString(36); }
+function onlineNewCfId() { return online.pid + ':c:' + (++online.cfSeq) + ':' + Date.now().toString(36); }
+function onlineNewMonId() { return online.pid + ':m:' + (++online.monSeq) + ':' + Date.now().toString(36); }
+function onlineChunkChange(cx, cz, set, id) {
+  if (!online.active || online.loading || !online.code) return;
+  onlineWorldPost({ op: 'chg', k: chunkKey(cx, cz), set, id });
+}
+function onlineCfRecord(cf) {
+  const slot = (s) => (s && s.type ? { type: s.type, count: s.count } : null);
+  return {
+    id: cf.cid, x: +cf.x.toFixed(2), z: +cf.z.toFixed(2), lit: !!cf.lit, hp: cf.hp ?? 4,
+    burnTime: Math.round((cf.burnTime || 0) * 10) / 10, burnTotal: Math.round((cf.burnTotal || 0) * 10) / 10,
+    fuelSlot: slot(cf.fuelSlot), inputSlot: slot(cf.inputSlot), outputSlot: slot(cf.outputSlot),
+  };
+}
+function onlineCfSig(rec) {
+  const slot = (s) => (s && s.type ? [s.type, +s.count || 0] : null);
+  return JSON.stringify([rec.id, Math.round((+rec.x || 0) * 100), Math.round((+rec.z || 0) * 100), !!rec.lit, rec.hp == null ? 4 : +rec.hp,
+    Math.round((+rec.burnTime || 0) * 10), Math.round((+rec.burnTotal || 0) * 10), slot(rec.fuelSlot), slot(rec.inputSlot), slot(rec.outputSlot)]);
+}
+function onlineMonRecord(m) {
+  return {
+    id: m.mid, kind: m.kind === 'giant' ? 'giant' : 'stalker', owner: m.owner || online.pid,
+    x: +m.x.toFixed(2), z: +m.z.toFixed(2), yaw: +m.yaw.toFixed(2), hp: Math.max(0, Math.round(m.hp)), maxHp: m.maxHp,
+  };
+}
 const onlineMsgEl = document.getElementById('online-msg');
 const onlineCodeEl = document.getElementById('online-code');
 const onlineCodeBox = document.getElementById('online-code-box');
@@ -59477,14 +59673,20 @@ function onlineCode4() {
   for (let i = 0; i < 4; i++) s += ONLINE_ALPHABET[Math.floor(Math.random() * ONLINE_ALPHABET.length)];
   return s;
 }
-// لاعب آخر: نفس نموذج الشخصية + اسمفوق الرأس
+// لاعب آخر: نفس نموذج الشخصية + اسم فوق الرأس + الغرض المحمول في يده
 function addRemotePlayer(pid, name) {
   const model = buildCharacter();
   dynamicGroup.add(model.group);
   const tag = makeNameTag(name || 'لاعب');
   tag.position.set(0, 2.4, 0);
   model.group.add(tag);
-  const p = { pid, name: name || 'لاعب', model, tag, tx: 0, ty: 0, tz: 0, tyaw: 0, lastSeen: Date.now(), walkT: 0, hasPos: false };
+  const heldGroup = new THREE.Group();
+  heldGroup.position.set(0, -0.78, -0.15);
+  model.arms[1].add(heldGroup);
+  const p = {
+    pid, name: name || 'لاعب', model, tag, heldGroup, shownHeld: undefined, held: '', atk: undefined, swingT: 0,
+    tx: 0, ty: 0, tz: 0, tyaw: 0, lastSeen: Date.now(), walkT: 0, hasPos: false,
+  };
   online.players.set(pid, p);
   return p;
 }
@@ -59495,19 +59697,38 @@ function removeRemotePlayer(pid) {
   online.players.delete(pid);
 }
 function onlineClearPlayers() { for (const pid of [...online.players.keys()]) removeRemotePlayer(pid); }
+// عرض الغرض الذي يحمله اللاعب الآخر في يده اليمنى
+function setRemoteHeld(p, type) {
+  type = type && ITEM_DEFS[type] ? type : '';
+  if (p.shownHeld === type) return;
+  p.shownHeld = type;
+  const t = p.heldGroup; if (!t) return;
+  t.traverse((o) => { if (o.isMesh && o.geometry && !sharedGeos.has(o.geometry)) o.geometry.dispose(); });
+  while (t.children.length) t.remove(t.children[0]);
+  if (type) {
+    try {
+      const m = createHeldItemMesh(type);
+      m.scale.setScalar(0.9);
+      t.add(m);
+    } catch {}
+  }
+}
 
 async function onlineWriteState() {
   const db = onlineDb(); if (!db || !online.active) return;
   const now = Date.now();
+  const held = hotbar[selectedSlot]?.type || '';
   const moved = Math.abs(player.pos.x - online.sentX) + Math.abs(player.pos.z - online.sentZ) + Math.abs(player.pos.y - online.sentY) > 0.3;
   const turned = Math.abs(player.yaw - online.sentYaw) > 0.2;
-  if (!moved && !turned && now - online.sentAt < 5000) return;   // نبضة كل 5 ثوان عند السكون
+  const heldChanged = held !== online.sentHeld;
+  const atkChanged = onlineAtkSeq !== online.sentAtk;
+  if (!moved && !turned && !heldChanged && !atkChanged && now - online.sentAt < 5000) return;   // نبضة كل 5 ثوان عند السكون
   online.sentX = player.pos.x; online.sentY = player.pos.y; online.sentZ = player.pos.z;
-  online.sentYaw = player.yaw; online.sentAt = now;
+  online.sentYaw = player.yaw; online.sentHeld = held; online.sentAtk = onlineAtkSeq; online.sentAt = now;
   db.collection('states').add({
     room: online.code, pid: online.pid, name: playerName,
     x: +player.pos.x.toFixed(2), y: +player.pos.y.toFixed(2), z: +player.pos.z.toFixed(2),
-    yaw: +player.yaw.toFixed(2), ts: now,
+    yaw: +player.yaw.toFixed(2), held, atk: onlineAtkSeq, ts: now,
   }).catch(() => {});
 }
 
@@ -59527,6 +59748,12 @@ async function onlinePollStates() {
       if (!p) p = addRemotePlayer(pid, d.name);
       p.tx = +d.x; p.ty = +d.y; p.tz = +d.z; p.tyaw = +d.yaw;
       if (!p.hasPos) { p.model.group.position.set(p.tx, p.ty, p.tz); p.hasPos = true; }
+      const held = typeof d.held === 'string' ? d.held : '';
+      p.held = held;
+      if (p.shownHeld !== (held && ITEM_DEFS[held] ? held : '')) setRemoteHeld(p, held);
+      const atk = +d.atk || 0;
+      if (p.atk === undefined) p.atk = atk;
+      else if (atk !== p.atk) { if (atk > p.atk) p.swingT = 0.28; p.atk = atk; }
       p.lastSeen = now;
     }
     for (const [pid, p] of [...online.players]) if (now - p.lastSeen > 9000) removeRemotePlayer(pid);
@@ -59534,11 +59761,30 @@ async function onlinePollStates() {
   online.busy = false;
 }
 
+// إرسال مواقع الوحوش التي نملكها إلى العالم المشترك
+function onlinePostMonsters() {
+  if (!online.active || !online.code) return;
+  const ms = [];
+  for (const m of monsters) { if (m.mid && !m.remote && m.hp > 0) ms.push(onlineMonRecord(m)); }
+  if (!ms.length) return;
+  const code = online.code;
+  onlineWorldPost({ op: 'mon.batch', ms }).then((res) => {
+    if (!res || !Array.isArray(res.rejected) || !res.rejected.length || !online.active || online.code !== code) return;
+    const rej = new Set(res.rejected);
+    for (const m of [...monsters]) {
+      if (m.mid && !m.remote && rej.has(m.mid)) { markGone(online.goneMons, m.mid); removeMonsterRefs(m); }
+    }
+  });
+}
+
 function updateOnline(dt) {
   if (!online.active) return;
   const now = performance.now();
   if (now - online.lastWriteAt > ONLINE_WRITE_MS) { online.lastWriteAt = now; onlineWriteState(); }
   if (now - online.lastPollAt > ONLINE_POLL_MS) { online.lastPollAt = now; onlinePollStates(); }
+  if (now - online.lastWorldPollAt > ONLINE_WORLD_POLL_MS) { online.lastWorldPollAt = now; onlinePollWorld(); }
+  if (now - online.lastMonAt > ONLINE_MON_MS) { online.lastMonAt = now; onlinePostMonsters(); }
+  if (online.host && now - online.lastTimeAt > ONLINE_TIME_MS) { online.lastTimeAt = now; onlineWorldPost({ op: 'time', v: timeOfDay, ts: Date.now() }); }
   for (const p of online.players.values()) {
     const g = p.model.group;
     const k = 1 - Math.exp(-dt * 6);
@@ -59548,24 +59794,229 @@ function updateOnline(dt) {
     const moving = Math.hypot(dx, dz) > 0.06;
     p.walkT += dt * (moving ? 9 : 0);
     const sw = Math.sin(p.walkT) * (moving ? 0.6 : 0);
-    p.model.arms[0].rotation.x = sw; p.model.arms[1].rotation.x = -sw;
+    p.swingT = Math.max(0, (p.swingT || 0) - dt);
+    const sp = p.swingT > 0 ? Math.sin((1 - p.swingT / 0.28) * Math.PI) * 1.7 : 0;
+    p.model.arms[0].rotation.x = sw; p.model.arms[1].rotation.x = -sw - sp;
     p.model.legs[0].rotation.x = -sw; p.model.legs[1].rotation.x = sw;
   }
 }
 
-function onlineEnterWorld(seed, name) {
+// ===== تطبيق حالة العالم المشترك (ما يفعله اللاعبون الآخرون) =====
+function applyRemoteChunkChange(cx, cz, setKey, id) {
+  const ch = chunks.get(chunkKey(cx, cz)); if (!ch) return;
+  if (setKey === 'bt') { const t = ch.trees.find((x) => x.id === id); if (t) breakTree(t, true); }
+  else if (setKey === 'bb') { const b = ch.bushes.find((x) => x.id === id); if (b) breakBush(b, true); }
+  else if (setKey === 'br') { const r = (ch.rocks || []).find((x) => x.id === id); if (r) breakRock(r, true); }
+  else if (setKey === 'ps') { const s = ch.stones.find((x) => x.userData.id === id); if (s) breakStone(s, false, true); }
+  else if (setKey === 'pb') { const b = ch.bushes.find((x) => x.id === id); if (b) hitBushBerries(b, true); }
+  else if (setKey === 'da') { const a = ch.animals.find((x) => x.id === id); if (a) killAnimal(a, true); }
+}
+
+function onlineApplyAhits(docAhits) {
+  if (!docAhits) return;
+  for (const [key, rec] of Object.entries(docAhits)) {
+    if (!rec) continue;
+    const hp = +rec.hp; if (!Number.isFinite(hp)) continue;
+    const prev = online.ahitApplied.get(key);
+    if (prev !== undefined && prev <= hp) continue;
+    const parts = String(rec.k || '').split(','), cx = parseInt(parts[0], 10), cz = parseInt(parts[1], 10);
+    if (!Number.isFinite(cx) || !Number.isFinite(cz)) continue;
+    const ch = chunks.get(chunkKey(cx, cz));
+    if (!ch) continue;
+    const a = ch.animals.find((x) => x.id === rec.id && x.cx === cx && x.cz === cz);
+    if (!a) continue;
+    online.ahitApplied.set(key, hp);
+    if (a.hp > hp) damageAnimal(a, a.hp - hp, null, true);
+  }
+  if (online.ahitApplied.size > 900) online.ahitApplied.clear();
+}
+
+function onlineApplyCampfires(docCfs) {
+  docCfs = docCfs || {};
+  const now = Date.now();
+  for (let i = campfires.length - 1; i >= 0; i--) {
+    const cf = campfires[i]; if (!cf.cid) continue;
+    const rec = docCfs[cf.cid];
+    if (!rec) {
+      if (isGone(online.goneCf, cf.cid)) continue;
+      if (!cf.remote && now - (cf.onlineSince || 0) < 2600) continue;
+      breakCampfire(cf, true);
+      continue;
+    }
+    const sig = onlineCfSig(rec);
+    if (cf._srv === sig) continue;
+    cf._srv = sig;
+    const prevLit = !!cf.lit, prevHp = cf.hp ?? 4;
+    cf.lit = !!rec.lit;
+    cf.burnTime = +rec.burnTime || 0; cf.burnTotal = +rec.burnTotal || 0;
+    cf.fuelSlot = rec.fuelSlot ? { type: rec.fuelSlot.type, count: rec.fuelSlot.count } : null;
+    cf.inputSlot = rec.inputSlot ? { type: rec.inputSlot.type, count: rec.inputSlot.count } : null;
+    cf.outputSlot = rec.outputSlot ? { type: rec.outputSlot.type, count: rec.outputSlot.count } : null;
+    const newHp = rec.hp == null ? 4 : +rec.hp;
+    if (newHp < prevHp) { cf.hp = newHp; cf.shake = 1; }
+    if (cf.lit && !prevLit) sfxFireIgnite(cf.x, cf.z);
+    if ((cf.hp ?? 4) <= 0) breakCampfire(cf, true);
+  }
+  for (const [id, rec] of Object.entries(docCfs)) {
+    if (!rec || typeof rec.id !== 'string') continue;
+    if (campfires.some((c) => c.cid === id)) continue;
+    if (isGone(online.goneCf, id)) continue;
+    if (!(Number(rec.hp) > 0)) continue;
+    const cf = placeCampfire(+rec.x, +rec.z, {
+      x: rec.x, z: rec.z, lit: !!rec.lit, hp: rec.hp, burnTime: +rec.burnTime || 0, burnTotal: +rec.burnTotal || 0,
+      fuelSlot: rec.fuelSlot || null, inputSlot: rec.inputSlot || null, outputSlot: rec.outputSlot || null, cid: id, remote: true,
+    });
+    cf.remote = true;
+    cf._srv = onlineCfSig(rec);
+  }
+}
+
+function onlineApplyDrops(docDrops) {
+  docDrops = docDrops || {};
+  const now = Date.now(), have = new Map(), docIds = new Set();
+  for (const d of drops) if (d.did) have.set(d.did, d);
+  for (const [id, rec] of Object.entries(docDrops)) {
+    if (!rec) continue;
+    docIds.add(id);
+    if (have.has(id) || isGone(online.goneDrops, id)) continue;
+    if (!ITEM_DEFS[rec.type]) continue;
+    if (Math.hypot(player.pos.x - (+rec.x || 0), player.pos.z - (+rec.z || 0)) > 150) continue;
+    spawnDrop(rec.type, +rec.x || 0, +rec.y || 0.5, +rec.z || 0, { id, vx: +rec.vx || 0, vz: +rec.vz || 0, vy: +rec.vy || 0, remote: true });
+  }
+  for (const [id, d] of have) {
+    if (docIds.has(id)) continue;
+    if (now - (d.onlineSince || 0) < 2600) continue;
+    removeDropMesh(d);
+    const idx = drops.indexOf(d); if (idx !== -1) drops.splice(idx, 1);
+  }
+}
+
+function onlineApplyMonsters(docMons) {
+  docMons = docMons || {};
+  const now = Date.now(), night = isNightTime();
+  const localByMid = new Map();
+  for (const m of monsters) if (m.mid) localByMid.set(m.mid, m);
+  for (const [id, rec] of Object.entries(docMons)) {
+    if (!rec) continue;
+    const m = localByMid.get(id), recHp = +rec.hp || 0;
+    if (recHp <= 0) {
+      if (m && m.hp > 0) { m.hp = 0; killMonster(m, true); }
+      markGone(online.goneMons, id);
+      continue;
+    }
+    if (m) {
+      if (m.remote) {
+        m.tx = +rec.x; m.tz = +rec.z; m.tyaw = +rec.yaw;
+        if (rec.maxHp) m.maxHp = Math.max(1, +rec.maxHp);
+        if (recHp < m.hp) { m.hp = recHp; m.hitFlash = 0.22; setAnimalRedFlash(m, true); updateMonsterHPBar(m); }
+      } else if (recHp < m.hp) {
+        damageMonster(m, m.hp - recHp, null, true);
+      }
+      continue;
+    }
+    if (isGone(online.goneMons, id)) continue;
+    if (rec.owner === online.pid) continue;   // وحشنا نحن (ميت أو مرفوض)
+    if (!night) continue;
+    const rx = +rec.x || 0, rz = +rec.z || 0;
+    if (Math.hypot(player.pos.x - rx, player.pos.z - rz) > 150) continue;
+    const mm = spawnMonsterAt(rec.kind === 'giant' ? 'giant' : 'stalker', rx, rz, { mid: id, owner: rec.owner, yaw: +rec.yaw || 0, hp: recHp });
+    mm.tx = rx; mm.tz = rz; mm.tyaw = +rec.yaw || 0;
+  }
+  for (const [id, m] of localByMid) {
+    if (docMons[id]) continue;
+    if (m.remote) {
+      if (isGone(online.goneMons, id)) continue;
+      removeMonsterRefs(m);
+    } else {
+      if (now < (m.pendingUntil || 0)) continue;
+      markGone(online.goneMons, id);
+      removeMonsterRefs(m);
+    }
+  }
+}
+
+function onlineApplyWorldDoc(doc) {
+  if (!doc || !online.active) return;
+  if (!online.host && doc.time && typeof doc.time.v === 'number') {
+    const elapsed = Math.max(0, (Date.now() - (+doc.time.ts || Date.now())) / 1000);
+    timeOfDay = (((doc.time.v + elapsed / DAY_LENGTH) % 1) + 1) % 1;
+  }
+  const FIELDS = { bt: 'brokenTrees', bb: 'brokenBushes', br: 'brokenRocks', pb: 'pickedBerries', ps: 'pickedStones', da: 'deadAnimals' };
+  for (const [k, sets] of Object.entries(doc.changes || {})) {
+    if (!sets) continue;
+    const parts = k.split(','), cx = parseInt(parts[0], 10), cz = parseInt(parts[1], 10);
+    if (!Number.isFinite(cx) || !Number.isFinite(cz)) continue;
+    for (const setKey in FIELDS) {
+      const ids = sets[setKey]; if (!Array.isArray(ids) || !ids.length) continue;
+      const target = getChunkState(cx, cz)[FIELDS[setKey]];
+      for (const id of ids) {
+        if (target.has(id)) continue;
+        target.add(id);
+        applyRemoteChunkChange(cx, cz, setKey, id);
+      }
+    }
+  }
+  onlineApplyAhits(doc.ahits);
+  onlineApplyCampfires(doc.campfires);
+  onlineApplyDrops(doc.drops);
+  onlineApplyMonsters(doc.monsters);
+}
+
+async function onlinePollWorld() {
+  if (!online.active || online.worldBusy || !online.code) return;
+  online.worldBusy = true;
+  const code = online.code;
+  try {
+    const doc = await onlineFetchWorld();
+    if (doc && online.active && online.code === code) onlineApplyWorldDoc(doc);
+  } catch {} finally { online.worldBusy = false; }
+}
+
+async function onlineEnterWorld(seed, name) {
   const sp = computeSpawnForSeed(seed);
+  // تنزيل حالة العالم المشترك للغرفة قبل بناء العالم
+  let doc = null;
+  try { doc = await onlineFetchWorld(); } catch {}
   const w = {
     id: 'online_' + Date.now(), name, seed, spawnX: sp.x, spawnZ: sp.z, timeOfDay: 0.14,
     player: { x: sp.x, y: 0, z: sp.z, yaw: 0, pitch: 0, health: 100, hunger: 100, stamina: 100 },
     inv: new Array(12).fill(null), hotbar: new Array(6).fill(null),
     campfires: [], changes: {}, lastPlayed: Date.now(),
   };
+  if (doc) {
+    if (!online.host && doc.time && typeof doc.time.v === 'number') {
+      const elapsed = Math.max(0, (Date.now() - (+doc.time.ts || Date.now())) / 1000);
+      w.timeOfDay = (((doc.time.v + elapsed / DAY_LENGTH) % 1) + 1) % 1;
+    }
+    for (const [k, sets] of Object.entries(doc.changes || {})) {
+      if (!sets) continue;
+      const entry = { bt: [...(sets.bt || [])], bb: [...(sets.bb || [])], br: [...(sets.br || [])], pb: [...(sets.pb || [])], ps: [...(sets.ps || [])], da: [...(sets.da || [])] };
+      if (entry.bt.length || entry.bb.length || entry.br.length || entry.pb.length || entry.ps.length || entry.da.length) w.changes[k] = entry;
+    }
+    for (const rec of Object.values(doc.campfires || {})) {
+      if (!rec || typeof rec.id !== 'string' || !(Number(rec.hp) > 0)) continue;
+      w.campfires.push({
+        x: rec.x, z: rec.z, lit: !!rec.lit, hp: rec.hp ?? 4,
+        burnTime: +rec.burnTime || 0, burnTotal: +rec.burnTotal || 0, cookTime: 0,
+        fuelSlot: rec.fuelSlot || null, inputSlot: rec.inputSlot || null, outputSlot: rec.outputSlot || null,
+        cid: rec.id, remote: true,
+      });
+    }
+  }
   onlineClearPlayers();
-  online.sentAt = 0; online.lastWriteAt = 0; online.lastPollAt = 0;
+  online.sentAt = 0; online.lastWriteAt = 0; online.lastPollAt = 0; online.lastWorldPollAt = 0; online.lastMonAt = 0; online.lastTimeAt = 0;
+  online.busy = false; online.worldBusy = false; online.loading = true; online.active = false;
+  online.goneDrops.clear(); online.goneCf.clear(); online.goneMons.clear(); online.ahitApplied.clear();
+  online.sentHeld = undefined; online.sentAtk = -1;
+  online.dropSeq = 0; online.cfSeq = 0; online.monSeq = 0;
+  try { enterWorld(w); } finally { online.loading = false; }
+  for (const cf of campfires) if (cf.cid) cf._srv = onlineCfSig(onlineCfRecord(cf));
+  // (المشاعل المحمّلة من وثيقة الغرفة تصل بعلامة remote=true أعلاه)
   online.active = true;
-  enterWorld(w);
   onlinePollStates(); onlineWriteState();
+  if (doc) onlineApplyWorldDoc(doc);
+  onlinePollWorld();
+  if (online.host) onlineWorldPost({ op: 'time', v: timeOfDay, ts: Date.now() });
 }
 
 async function onlineCreateRoom() {
@@ -59580,7 +60031,7 @@ async function onlineCreateRoom() {
   onlineCodeEl.textContent = code;
   onlineCodeBox.classList.remove('hidden');
   onlineMsg('');
-  onlineEnterWorld(seed, 'غرفة ' + code);
+  await onlineEnterWorld(seed, 'غرفة ' + code);
   toast('كود الغرفة: ' + code + ' — شاركه مع أصدقائك للانضمام', 6000);
 }
 
@@ -59598,13 +60049,14 @@ async function onlineJoinByCode() {
   if (!found) { onlineMsg('لا توجد غرفة بهذا الكود'); return; }
   online.host = false; online.pid = onlinePid(); online.code = code;
   onlineMsg('');
-  onlineEnterWorld(found.data.seed, 'غرفة ' + code);
-  toast('انضممت إلى الغرفة ' + code, 3500);
+  await onlineEnterWorld(found.data.seed, 'غرفة ' + code);
+  toast('انضممت إلى الغرفة ' + code + ' — العالم مشترك الآن', 3500);
 }
 
 function onlineLeave() {
   onlineClearPlayers();
-  online.active = false; online.host = false; online.code = '';
+  online.active = false; online.loading = false; online.host = false; online.code = '';
+  online.goneDrops.clear(); online.goneCf.clear(); online.goneMons.clear(); online.ahitApplied.clear();
   onlineCodeBox.classList.add('hidden');
   onlineMsg('');
 }
@@ -59622,9 +60074,11 @@ window.__sg = {
   initWaterParams, getLakeInCell, throwHeld, useToolDurability, feedPickup, savePlayerName, spawnDrop,
   selectSlot, toggleInventory, setPaused, switchInvTab, consumeHunger, addItem, removeItem, countItem,
   online, onlineCreateRoom, onlineJoinByCode, onlineLeave, updateOnline, onlinePollStates, onlineWriteState,
+  onlineEnterWorld, onlinePollWorld, onlineApplyWorldDoc, onlineWorldPost, onlineFetchWorld,
   get screen() { return screen; },
   craftRecipe, placeCampfire, openCampfireUI, damageAnimal, breakTree, breakBush,
-  damageCampfire, breakCampfire,
+  damageCampfire, breakCampfire, killAnimal, hitBushBerries, pickDrop,
+  damageMonster, killMonster, spawnMonsterAt, updateHeldItem, createHeldItemMesh, buildCharacter,
   damageTree, damageBush, damageStone, damageRock, breakStone, breakRock, toggleFlight, isCreative,
   getToolDamage, createNewWorld, enterWorld, renderCrafting, saveCurrentWorld, get modeNoteText() { return ui.modeNote ? ui.modeNote.textContent : ''; },
   get gameMode() { return gameMode; },
@@ -59651,7 +60105,11 @@ window.__sg = {
   get cloudShade() { return cloudShade; },
   get hotbar() { return hotbar; },
   get inv() { return inv; },
+  get selectedSlot() { return selectedSlot; },
   get chunks() { return chunks; },
+  get monsters() { return monsters; },
+  get chunkState() { return chunkState; },
+  get attackSeq() { return onlineAtkSeq; },
 };
 </script>
 </body>
