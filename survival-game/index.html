@@ -5269,16 +5269,23 @@ const online = {
   dropSeq: 0, cfSeq: 0, monSeq: 0,
   goneDrops: new Map(), goneCf: new Map(), goneMons: new Map(), ahitApplied: new Map(),
 };
+// عند فتح اللعبة من GitHub Pages (ملفات ثابتة فقط) تُرسل طلبات اللعب الجماعي إلى سيرفر Bot-Hosting
+const ONLINE_REMOTE_API = 'https://al-naji.apps.bot-hosting.cloud';
+function onlineApiBase() {
+  if (typeof window.__NAJI_API_BASE === 'string') return window.__NAJI_API_BASE.replace(/\/+$/, '');
+  return /\.github\.io$/i.test(location.hostname) ? ONLINE_REMOTE_API : '';
+}
+function onlineApiUrl(p) { return onlineApiBase() + p; }
 function markGone(map, id) { if (!id) return; if (map.size > 500) map.clear(); map.set(id, Date.now() + 2600); }
 function isGone(map, id) { const t = map.get(id); if (!t) return false; if (Date.now() > t) { map.delete(id); return false; } return true; }
 function onlineWorldPost(op) {
   if (!online.active || !online.code) return Promise.resolve(null);
-  return fetch('/api/world', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...op, room: online.code, pid: online.pid }) })
+  return fetch(onlineApiUrl('/api/world'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...op, room: online.code, pid: online.pid }) })
     .then((r) => (r.ok ? r.json() : null)).catch(() => null);
 }
 async function onlineFetchWorld() {
   try {
-    const r = await fetch('/api/world?room=' + encodeURIComponent(online.code), { cache: 'no-store' });
+    const r = await fetch(onlineApiUrl('/api/world?room=' + encodeURIComponent(online.code)), { cache: 'no-store' });
     if (!r.ok) return null;
     return await r.json();
   } catch { return null; }
@@ -5324,8 +5331,8 @@ function localOnlineDb() {
     _local: true,
     collection(name) {
       return {
-        add: (data) => api('POST', '/api/' + name, data),
-        list: (opts) => api('GET', '/api/' + name + (opts && opts.room ? '?room=' + encodeURIComponent(opts.room) : '')),
+        add: (data) => api('POST', onlineApiUrl('/api/' + name), data),
+        list: (opts) => api('GET', onlineApiUrl('/api/' + name + (opts && opts.room ? '?room=' + encodeURIComponent(opts.room) : ''))),
       };
     },
   };

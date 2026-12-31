@@ -2,7 +2,11 @@
 
 لعبة نجاة في عالم مفتوح ثلاثية الأبعاد (100×100 كم) مبنية بـ **Three.js** بواجهة عربية كاملة (RTL)، مع سيرفر Node.js يقدّم اللعبة ويشغّل **اللعب الجماعي أون لاين بكود غرفة**.
 
-**الاستضافة:** المشروع جاهز للنشر على [Bot-Hosting](https://bot-hosting.net) (Node.js) مباشرة من هذا المستودع.
+**روابط اللعب:**
+- **GitHub Pages (صفحة واحدة تعمل مباشرة):** https://haider8322.github.io/al-naji/ — لعب فردي فوري، واللعب الجماعي (غرف الأون لاين) يتصل تلقائياً بسيرفر Bot-Hosting أدناه.
+- **Bot-Hosting (السيرفر الكامل):** https://al-naji.apps.bot-hosting.cloud/
+
+**الاستضافة:** المشروع جاهز للنشر على [Bot-Hosting](https://bot-hosting.net) (Node.js) مباشرة من هذا المستودع. ملفات GitHub Pages موجودة في `docs/index.html` (نسخة اللعبة في ملف واحد من `play-local/build_offline.js`).
 
 ---
 
