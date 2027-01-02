@@ -58228,7 +58228,7 @@ function maxStackFor(type) { return ITEM_DEFS[type]?.max || 64; }
 const RECIPES = {
   tools: [
     { id: 'wood_sword', name: 'سيف خشبي', desc: 'ضرر 3 على الوحوش والحيوانات — سرعة عادية', cost: { wood: 14, fiber: 10 } },
-    { id: 'wood_axe', name: 'فأس خشبية', desc: 'ضرر 5 لكنه بطيء (ثانيتان بين الضربات)', cost: { wood: 15, fiber: 11 } },
+    { id: 'wood_axe', name: 'فأس خشبية', desc: 'ضرر 2 — سرعة عادية، أسرع في قطع الأشجار', cost: { wood: 15, fiber: 11 } },
     { id: 'wood_pickaxe', name: 'معول خشبي', desc: 'ضرر 2 — سرعة عادية، أداة تعدين', cost: { wood: 16, fiber: 12 } },
   ],
   buildings: [
@@ -58562,7 +58562,7 @@ function useToolDurability() {
 }
 function getToolDamage(targetKind) {
   const held = hotbar[selectedSlot]?.type;
-  if (targetKind === 'animal') return held === 'wood_sword' ? 3 : held === 'wood_axe' ? 5 : held === 'wood_pickaxe' ? 2 : 1;
+  if (targetKind === 'animal') return held === 'wood_sword' ? 3 : (held === 'wood_axe' || held === 'wood_pickaxe') ? 2 : 1;
   if (targetKind === 'tree') return held === 'wood_axe' ? 2 : 1;
   // السيف يكسّر الشجيرات أسرع بكثير
   if (targetKind === 'bush') return held === 'wood_sword' ? 3 : (held === 'wood_axe' || held === 'wood_pickaxe') ? 2 : 1;
@@ -58572,8 +58572,8 @@ function getToolDamage(targetKind) {
 function punch() {
   if (punchCd > 0) return;
   const heldTool = hotbar[selectedSlot]?.type;
-  // الفأس الخشبية تضرب بقوة (5) لكن بسرعة تبديد بطيئة (2 ثانية بين الضربات)
-  punchCd = heldTool === 'wood_axe' ? 2 : 0.36; punchT = PUNCH_DUR; consumeHunger(0.15);
+  // جميع الأدوات لها سرعة ضرب عادية (0.36 ثانية بين الضربات)
+  punchCd = 0.36; punchT = PUNCH_DUR; consumeHunger(0.15);
   onlineAtkSeq++;
   if (heldTool === 'wood_axe') sfxSwingAxe();
   else if (heldTool === 'wood_sword') sfxSwingSword();
