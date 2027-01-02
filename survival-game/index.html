@@ -5199,14 +5199,13 @@ function update(dt) {
   updateDrops(dt); updateSky(dt); updateWindWaves(dt); updateAnimals(dt); updateMonsters(dt); updateCampfires(dt); updateOnline(dt);
 
   cam.yaw = player.yaw; cam.pitch = player.pitch;
-  const camRoll = flyingNow ? -s * 0.02 * flyPose : 0;
-  euler.set(cam.pitch, cam.yaw, camRoll, 'YXZ'); camera.quaternion.setFromEuler(euler);
+  // بدون ميل/اهتزاز للكاميرا أثناء الطيران (حتى عند الحركة يميناً أو يساراً)
+  euler.set(cam.pitch, cam.yaw, 0, 'YXZ'); camera.quaternion.setFromEuler(euler);
   const head = _camHead.set(player.pos.x, player.pos.y + player.eyeHeight, player.pos.z);
   if (player.view === 'first') {
     camera.position.copy(head);
     if (walking) camera.position.y += Math.sin(walkT * 2) * (player.crouching ? 0.015 : 0.035);
-    if (flyingNow) camera.position.y += Math.sin(performance.now() * 0.003) * 0.03;
-    firstPersonHands.group.position.y = walking ? Math.sin(walkT) * 0.03 * walkAmp : (swimNow ? Math.sin(walkT * 1.5) * 0.02 : (flyingNow ? Math.sin(performance.now() * 0.004) * 0.02 : 0));
+    firstPersonHands.group.position.y = walking ? Math.sin(walkT) * 0.03 * walkAmp : (swimNow ? Math.sin(walkT * 1.5) * 0.02 : 0);
     firstPersonHands.group.position.x = walking ? Math.cos(walkT * 0.5) * 0.02 * walkAmp : 0;
     firstPersonHands.group.position.y -= jumpPose * 0.05;
   } else {
